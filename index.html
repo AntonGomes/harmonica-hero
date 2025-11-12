@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>BasicPitch Inference (correct model path + logging)</title>
+    <style>
+      body {
+        font-family: monospace;
+        padding: 1rem;
+        background: #fafafa;
+      }
+      pre {
+        background: #f0f0f0;
+        padding: 1rem;
+        border-radius: 8px;
+        white-space: pre-wrap;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>🎵 BasicPitch Inference (Debug Mode)</h1>
+    <input type="file" id="fileInput" accept="audio/*" />
+    <button id="startBtn" disabled>Run Inference</button>
+    <pre id="log"></pre>
+
+    <script type="module">
+      import * as tf from "https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.21.0/+esm";
+      import {
+        BasicPitch,
+        noteFramesToTime,
+        outputToNotesPoly,
+        addPitchBendsToNoteEvents,
+      } from "https://cdn.jsdelivr.net/npm/@spotify/basic-pitch@latest/+esm";
+
+      const logEl = document.getElementById("log");
+      const fileInput = document.getElementById("fileInput");
+      const startBtn = document.getElementById("startBtn");
+      const audioCtx = new AudioContext();
+
+      let audioBuffer = null;
+
+      function log(...args) {
+        const msg = args.join(" ");
+        console.log(msg);
+        logEl.textContent += msg + "\n";
+      }
+
+      log("🚀 Ready — select an audio file to begin.");
+
+      // Load and decode audio
+      fileInput.onchange = async () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        log(`📂 Selected: ${file.name} (${(file.size / 1024).toFixed(1)} KB)`);
+        const arrayBuffer = await file.arrayBuffer();
+        log("🔄 Decoding audio...");
+        try {
+          audioBuffer = await audioCtx.decodeAudioData(arrayBuffer);
+          log(
+            `✅ Decoded: ${audioBuffer.duration.toFixed(2)}s, ${audioBuffer.sampleRate}Hz`,
+          );
+          startBtn.disabled = false;
+        } catch (err) {
+          log("❌ Audio decode failed:", err);
+        }
+      };
+
+      async function resampleAudioBuffer(audioBuffer, targetSampleRate) {
+        if (audioBuffer.sampleRate === targetSampleRate) {
+          log(
+            `🔁 Sample rate already ${targetSampleRate}Hz — no resampling needed.`,
+          );
+          return audioBuffer;
+        }
+
+        log(
+          `🔁 Resampling from ${audioBuffer.sampleRate}Hz → ${targetSampleRate}Hz ...`,
+        );
+
+        const offlineCtx = new OfflineAudioContext(
+          audioBuffer.numberOfChannels,
+          audioBuffer.duration * targetSampleRate,
+          targetSampleRate,
+        );
+
+        const bufferSource = offlineCtx.createBufferSource();
+        bufferSource.buffer = audioBuffer;
+        bufferSource.connect(offlineCtx.destination);
+        bufferSource.start(0);
+
+        const resampledBuffer = await offlineCtx.startRendering();
+        log(`✅ Resampling complete.`);
+        return resampledBuffer;
+      }
+
+      function convertToMono(audioBuffer) {
+        if (audioBuffer.numberOfChannels === 1) {
+          log("🔈 Audio is already mono — no conversion needed.");
+          return audioBuffer;
+        }
+
+        log(
+          `🎚 Converting from ${audioBuffer.numberOfChannels} channels → 1 (mono)...`,
+        );
+
+        // Create a new mono buffer
+        const monoBuffer = audioCtx.createBuffer(
+          1,
+          audioBuffer.length,
+          audioBuffer.sampleRate,
+        );
+
+        const output = monoBuffer.getChannelData(0);
+        const ch0 = audioBuffer.getChannelData(0);
+        const ch1 = audioBuffer.getChannelData(1);
+
+        // Average the two channels
+        for (let i = 0; i < audioBuffer.length; i++) {
+          output[i] = (ch0[i] + ch1[i]) / 2;
+        }
+
+        log("✅ Converted to mono.");
+        return monoBuffer;
+      }
+
+      startBtn.onclick = async () => {
+        if (!audioBuffer) return log("❌ No audio loaded!");
+        startBtn.disabled = true;
+
+        // 🔁 Ensure the audio is resampled to 22.05 kHz
+        const targetRate = 22050;
+        // 🔈 Convert to mono first
+        const monoBuffer = convertToMono(audioBuffer);
+
+        // 🔁 Then resample to 22.05 kHz
+        const processedBuffer = await resampleAudioBuffer(
+          monoBuffer,
+          targetRate,
+        );
+
+        // ---- Load model
+        const modelUrl =
+          "https://cdn.jsdelivr.net/npm/@spotify/basic-pitch/model/model.json";
+        log(`🧠 Loading model from: ${modelUrl}`);
+        try {
+          const model = await tf.loadGraphModel(modelUrl);
+          log("✅ Model loaded successfully.");
+          const basicPitch = new BasicPitch(model);
+
+          const frames = [],
+            onsets = [],
+            contours = [];
+          log("▶️ Starting inference...");
+          const t0 = performance.now();
+
+          await basicPitch.evaluateModel(
+            processedBuffer,
+            (f, o, c) => {
+              frames.push(...f);
+              onsets.push(...o);
+              contours.push(...c);
+              log(
+                `🔹 Batch collected — frames: ${f.length}, onsets: ${o.length}`,
+              );
+            },
+            (progress) => {
+              log(`⏳ Progress: ${(progress * 100).toFixed(1)}%`);
+            },
+          );
+
+          const t1 = performance.now();
+          log(`✅ Inference done in ${(t1 - t0).toFixed(0)} ms.`);
+          log("🪄 Converting model outputs into note events...");
+
+          const notes = noteFramesToTime(
+            addPitchBendsToNoteEvents(
+              contours,
+              outputToNotesPoly(frames, onsets, 0.25, 0.25, 5),
+            ),
+          );
+
+          log(`🎶 ${notes.length} notes detected.`);
+          notes.slice(0, 5).forEach((n, i) => {
+            log(
+              `#${i + 1}: start=${n.startTimeSeconds.toFixed(2)}s dur=${n.durationSeconds.toFixed(2)}s pitch=${n.pitchMidi} amp=${n.amplitude.toFixed(2)}`,
+            );
+          });
+
+          log("✅ Finished successfully.");
+        } catch (err) {
+          log("❌ Error loading or running model:", err);
+          console.error(err);
+        }
+      };
+    </script>
+  </body>
+</html>

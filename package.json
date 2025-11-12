@@ -1,0 +1,27 @@
+{
+  "name": "harmonica-hero",
+  "version": "1.0.0",
+  "description": "Free harmonica learning game - guitar hero for harmonica",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AntonGomes/harmonica-hero.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/AntonGomes/harmonica-hero/issues"
+  },
+  "homepage": "https://github.com/AntonGomes/harmonica-hero#readme",
+  "dependencies": {
+    "@spotify/basic-pitch": "^1.0.1"
+  },
+  "devDependencies": {
+    "prettier": "^3.6.2"
+  }
+}
